@@ -281,6 +281,19 @@ def _calendar_upcoming(args: dict, ctx: Context) -> dict:
             str(supplied["incorporation_date"])[:10])
     except ValueError:
         return _refuse("BAD_REQUEST", "incorporation_date must be YYYY-MM-DD")
+    from checker.company_profile import Figure, Money
+    for key in ("turnover", "net_worth", "net_profit", "paid_up_capital", "borrowings", "deposits_accepted"):
+        value = supplied.get(key)
+        if value is None:
+            continue
+        try:
+            if (not isinstance(value, dict) or set(value) != {"rupees", "financial_year"}
+                    or not isinstance(value["financial_year"], str)
+                    or not ob._fy_end(value["financial_year"])):
+                raise ValueError
+            supplied[key] = Figure(Money(value["rupees"]), value["financial_year"])
+        except (TypeError, ValueError):
+            return _refuse("BAD_REQUEST", f"{key} requires nonnegative whole rupees and financial_year (YYYY-YY).")
     profile = ob.CompanyProfile(as_of=as_of, **supplied)
     rows = ob.build(profile)
 

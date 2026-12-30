@@ -384,7 +384,16 @@ def _conversation_send(args: dict, ctx: Context) -> dict:
     from dataclasses import replace as _replace
     ctx = _replace(ctx, matter_id=matter)
     from gateway import document_evidence as de
-    if override:
+    from gateway.verbs import csr
+    local_answer = None
+    if csr.matches(text):
+        if (raw_ids or _past or override not in (None, "RESEARCH_QUESTION")
+                or args.get("facts") or practice_area not in (None, "corporate")):
+            return _refuse("BAD_REQUEST", "Use the CSR example alone without files, other facts, a past date or other tasks.")
+        task = "RESEARCH_QUESTION"
+        classification = {"task": task, "decided_by": "rules", "reason": "CSR financial screen v1"}
+        local_answer = csr.screen(text, as_of, enabled=sources is None or set(sources) in ({"held"}, {"held", "vault"}))
+    elif override:
         task, classification = override, {"task": override, "decided_by": "override",
                                           "reason": "the caller named the task"}
     else:
@@ -455,7 +464,7 @@ def _conversation_send(args: dict, ctx: Context) -> dict:
         # (reviews, drafts, document reading, clarification) reads today's law or no law, so
         # stamping it with a past date would be today's answer wearing an old one.
         return _refuse("AS_OF_UNSUPPORTED", AS_OF_TASK_ONLY)
-    if (not document_research or document_summary) and TASK_INTENT.get(task) and ctx.queue is not None:
+    if local_answer is None and (not document_research or document_summary) and TASK_INTENT.get(task) and ctx.queue is not None:
         try:
             limit = max(1, int(os.environ.get("PLACEDON_CONVERSATION_QUEUE_LIMIT", "100")))
         except ValueError:
@@ -467,8 +476,18 @@ def _conversation_send(args: dict, ctx: Context) -> dict:
                 "accepted_at": _now(ctx),
                 **({"document_summary_pending": True,
                     "document_evidence": initial_document_evidence} if document_summary else {})}
+    if local_answer is not None and local_answer["citations"]:
+        picked = sources or ["held"]
+        metadata["sources"] = {
+            "picked": picked, "searched": ["held"],
+            "report": [{"id": sid, "status": "AVAILABLE",
+                        "outcome": "SEARCHED_HITS" if sid == "held" else "NOT_SEARCHED",
+                        "hits": len(local_answer["citations"]) if sid == "held" else 0,
+                        "reason": "" if sid == "held" else "This financial screen uses only entered figures."}
+                       for sid in picked],
+            "note": "Held Companies Act passages only. No client records were searched."}
     queued = None
-    if (not document_research or document_summary) and TASK_INTENT.get(task) and ctx.queue is not None:
+    if local_answer is None and (not document_research or document_summary) and TASK_INTENT.get(task) and ctx.queue is not None:
         intent = "document_summary" if document_summary else TASK_INTENT[task]
         job_args = ({"file_ids": raw_ids, "matter_id": matter,
                      "sha256_by_id": sha256_by_id, "sources": sources}
@@ -482,7 +501,7 @@ def _conversation_send(args: dict, ctx: Context) -> dict:
              "actor_id": ctx.actor},
             {"message_id": str(uuid.uuid4()), "role": "user", "text": text, "file_ids": raw_ids},
             {"message_id": reply_id, "role": "assistant", "text": "", "file_ids": [],
-             "task": task, "envelope": None, "metadata": metadata,
+             "task": task, "envelope": local_answer, "metadata": metadata,
              "run_id": queued["run_id"] if queued else None},
             request_id=request_id, payload_digest=digest, queue=ctx.queue, queued=queued)
     except QueueFull:
@@ -495,6 +514,8 @@ def _conversation_send(args: dict, ctx: Context) -> dict:
         return _refuse("NOT_FOUND", CONVERSATION_UNAVAILABLE)
     if not created:
         return _turn_response(_reconcile_message(message, ctx))
+    if local_answer is not None:
+        return _turn_response(message)
     if queued is not None:
         response = _turn_response(message)
         if document_summary:

@@ -227,43 +227,52 @@ def _not_opc_single_director(p: CompanyProfile) -> tuple[Result, str]:
 # financial year". Held here as amounts because they are stated in the Act
 # itself, not delegated to a rule -- the first threshold obligation this system
 # can decide today, and the reason it is not blocked like s.203 or s.177.
-from checker.company_profile import Money as _Money
+from checker.company_profile import Figure as _Figure, Money as _Money
 _CSR_TESTS = (("net_worth", _Money.crore(500)),
               ("turnover", _Money.crore(1000)),
               ("net_profit", _Money.crore(5)))
 
 
 def _csr_applies(p: CompanyProfile) -> tuple[Result, str]:
-    """s.135(1): the CSR committee duty attaches on ANY of three thresholds.
+    """Ordinary domestic April–March financial screen. Never determine committee duties."""
+    if (p.company_class not in ("private", "public", "opc")
+            or type(p.as_of) is not date or type(p.incorporation_date) is not date
+            or p.as_of.year < 1902):
+        return Result.INSUFFICIENT_DATA, "Confirm the domestic company class and financial cycle."
+    end = date(p.as_of.year - int(p.as_of.month < 4), 3, 31)
+    if p.incorporation_date >= date(end.year, 1, 1):
+        return Result.INSUFFICIENT_DATA, "Confirm the first completed financial year."
+    return csr_thresholds(end, {name: getattr(p, name) for name, _ in _CSR_TESTS})
 
-    The disjunction governs how an unknown is handled, and it is the opposite of
-    a conjunction. One threshold met -> APPLIES, whatever else is unknown. But if
-    none of the KNOWN figures reaches its threshold and ANY figure is unknown,
-    we cannot say the duty does not apply -- an unknown could be the one that
-    crosses. Only when every figure is known and all are below does it not apply.
-    """
-    met, unknown = [], []
-    for field_name, limit in _CSR_TESTS:
-        fig = getattr(p, field_name, None)
-        if fig is None:
-            unknown.append(field_name)
-            continue
-        # Each threshold reads the immediately preceding financial year; the
-        # figure carries its own year and amount_for would refuse a mismatch,
-        # but applicability here only needs the amount, so read it directly.
-        amount = fig.amount.rupees
-        if amount >= limit.rupees:
-            met.append(f"{field_name.replace('_', ' ')} {fig.amount} reaches {limit}")
-    if met:
-        return Result.APPLIES, "; ".join(met)
+
+def _csr_amount(rupees: int) -> str:
+    whole, fraction = divmod(rupees, 10_000_000)
+    digits = f"{whole:,}.{fraction:07}".rstrip("0").rstrip(".")
+    return f"₹{digits} crore"
+
+
+def csr_thresholds(end: date, figures: dict[str, _Figure]) -> tuple[Result, str]:
+    """Single comparison path shared by the register and the explicit example."""
+    period = f"FY {end.year - 1}-{end.year % 100:02}"
+    met, unknown, below = [], [], []
+    for name, limit in _CSR_TESTS:
+        fig = figures.get(name)
+        label = name.replace("_", " ")
+        if (not isinstance(fig, _Figure) or not isinstance(fig.amount, _Money)
+                or not isinstance(fig.financial_year, str) or _fy_end(fig.financial_year) != end):
+            unknown.append(label)
+        elif fig.amount.rupees >= limit.rupees:
+            met.append(f"{label} {_csr_amount(fig.amount.rupees)} reaches {limit}")
+        else:
+            below.append(f"{label} {_csr_amount(fig.amount.rupees)} is below {limit}")
+    basis = period + ". " + ". ".join(met + below)
     if unknown:
-        return (Result.INSUFFICIENT_DATA,
-                f"no known figure reaches its s.135(1) threshold, but "
-                f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} "
-                f"unknown -- any one could cross, so applicability cannot be ruled out")
-    return (Result.DOES_NOT_APPLY,
-            "net worth, turnover and net profit are all below the s.135(1) "
-            "thresholds of Rs 500 crore, Rs 1000 crore and Rs 5 crore")
+        basis = basis.rstrip() + (". " if met or below else " ") + "Missing or wrong year for " + ", ".join(unknown)
+    if met:
+        return Result.APPLIES, basis + ". Check committee exceptions separately."
+    if unknown:
+        return Result.INSUFFICIENT_DATA, basis + ". Any missing figure could cross its threshold."
+    return Result.DOES_NOT_APPLY, basis + ". All three are below their thresholds."
 
 
 def _agm_applies(p: CompanyProfile) -> tuple[Result, str]:
@@ -957,15 +966,13 @@ REGISTER: tuple[Obligation, ...] = (
         decided_by=_decide_annual_return),
     Obligation(
         "CA13-S135-CSR",
-        "Constitute a CSR committee, if the company crosses a CSR threshold",
+        "Check the CSR financial thresholds for the preceding year",
         "Companies Act 2013, s.135(1)",
         _csr_applies,
         evidence_needed=("net worth, turnover or net profit for the immediately "
                          "preceding financial year",
                          "number of directors, and whether one is independent"),
-        note="applicability turns on three thresholds joined by 'or', all stated "
-             "in the Act itself; whether the committee was actually constituted, "
-             "and its composition, is a separate limb this row does not decide",
+        note="Use standalone figures and statutory net profit. Check s.135(9), applicable rules and unspent amounts separately.",
         limbs_not_decided=(
             "whether the CSR committee was in fact constituted",
             "its composition, including the independent-director requirement",
@@ -1614,27 +1621,27 @@ def _test() -> None:
 
     # ── s.135(1) CSR: a disjunction, decided from Act-stated thresholds ──────
     def csr(**figs):
-        prof = CompanyProfile(company_class="public", **common, **figs)
+        prof = CompanyProfile(company_class="public", **dict(common, latest_financial_year="2025-26"), **figs)
         return [r for r in build(prof) if r.obligation_id == "CA13-S135-CSR"][0]
 
-    # One threshold crossed: the duty attaches. UNDETERMINED, not SATISFIED,
+    # One threshold crossed: the screen is positive. UNDETERMINED, not SATISFIED,
     # because whether the committee was constituted is a separate limb.
-    crossed = csr(net_profit=Figure(Money.crore(6), "2024-25"))
+    crossed = csr(net_profit=Figure(Money.crore(6), "2025-26"))
     check(crossed.state == APPLIES_UNDETERMINED,
-          f"a net profit over Rs 5 crore attaches the CSR duty ({crossed.state})")
+          f"a net profit over Rs 5 crore meets the CSR financial test ({crossed.state})")
     check("net profit" in crossed.basis and "reaches" in crossed.basis,
           "...naming the threshold it crossed")
 
     # Every figure known and all below: it genuinely does not apply.
-    below = csr(net_worth=Figure(Money.crore(10), "2024-25"),
-                turnover=Figure(Money.crore(20), "2024-25"),
-                net_profit=Figure(Money.crore(2), "2024-25"))
+    below = csr(net_worth=Figure(Money.crore(10), "2025-26"),
+                turnover=Figure(Money.crore(20), "2025-26"),
+                net_profit=Figure(Money.crore(2), "2025-26"))
     check(below.state == DOES_NOT_APPLY,
           f"all three figures below all three thresholds does not apply ({below.state})")
 
     # THE DISJUNCTION: below on the known figure, but another unknown, cannot be
     # ruled out -- the opposite of how a conjunction treats an unknown.
-    maybe = csr(net_profit=Figure(Money.crore(2), "2024-25"))
+    maybe = csr(net_profit=Figure(Money.crore(2), "2025-26"))
     check(maybe.state == CANNOT_DETERMINE,
           f"below on profit but net worth unknown cannot rule the duty out "
           f"({maybe.state})")

@@ -51,6 +51,92 @@ class MatterAccessPostgres(unittest.TestCase):
         self.call("matters.grant", {"matter_id": self.matter, "actor_id": self.viewer,
                                     "role": "viewer", "reason": "read-only reviewer"}, self.admin)
 
+    def test_authenticated_citation_sessions(self):
+        """The same source ID on two turns must respect both session and legal date."""
+        import secrets
+
+        import psycopg
+        from fastapi.testclient import TestClient
+
+        from gateway.app import create_app
+        from gateway.auth import KeyStore
+        from gateway.passwords import hash_password
+        from gateway.verbs.csr import EXAMPLE
+        from test_accounts_postgres import AUTHN_BOOTSTRAP
+
+        foreign = MatterAccessPostgres()
+        self.addCleanup(foreign.doCleanups)
+        foreign.setUp()
+        with TestClient(create_app(db_url=APP_URL, keys=KeyStore(), files=self.files)) as client:
+            def request(token, path, body, status=200):
+                headers = {"Authorization": "Bearer " + token}
+                if path == "conversation":
+                    response = client.get("/v2/conversation/" + body["conversation_id"], headers=headers)
+                else:
+                    response = client.post("/v2/" + path, json=body, headers=headers)
+                self.assertEqual(response.status_code, status, path)
+                return response.json()
+
+            def login(actor):
+                password = secrets.token_urlsafe(24)
+                email = actor + "@example.test"
+                with psycopg.connect(ADMIN_URL) as c:
+                    c.execute("UPDATE actors SET email=%s,password_hash=%s WHERE actor_id=%s",
+                              (email, hash_password(password), actor))
+                response = client.post("/v2/auth/login", json={"email": email, "password": password})
+                token = response.json()["token"]
+                self.assertEqual(request(token, "auth/me", {})["actor_id"], actor)
+                return token
+
+            with psycopg.connect(ADMIN_URL) as c:
+                for sql in AUTHN_BOOTSTRAP:
+                    c.execute(sql)
+            owner, viewer, outsider, other = map(login, (self.a, self.viewer, self.b, foreign.a))
+            self.assertTrue(owner != viewer)
+            first = request(owner, "conversation/send", {"matter_id": self.matter, "text": EXAMPLE})
+            thread = {"conversation_id": first["conversation_id"]}
+            second = request(owner, "conversation/send", dict(thread, text=EXAMPLE + " net_profit=5cr"))
+            self.assertIn("not enough", first["envelope"]["text_blocks"][0]["text"])
+            self.assertIn("is met", second["envelope"]["text_blocks"][0]["text"])
+            for answer in (first, second):
+                for source in answer["envelope"]["citations"]:
+                    args = dict(thread, message_id=answer["message_id"], citation_id=source["id"],
+                                expected=source)
+                    read = request(viewer, "citation", args)
+                    self.assertTrue(read["reverified"])
+                    self.assertEqual(read["message_id"], answer["message_id"])
+                    section = read["section"]
+                    self.assertEqual(section["text"][section["start"]:section["end"]], source["quote"])
+
+            # Reproduce historic records where c1 and its passage recur under different dates.
+            citation = first["envelope"]["citations"][0]
+            dates = ("2022-03-12", "2024-05-10")
+            for turn, when in zip((first, second), dates):
+                self.assertTrue(self.ctx(self.a).store.update_message(
+                    turn["message_id"], task="RESEARCH_QUESTION", run_id=None,
+                    envelope=first["envelope"], metadata={"schema": "conversation_turn.v1", "law_as_of": {"date": when, "rebuilt": False}}))
+            legacy = dict(thread, citation_id=citation["id"], expected=citation)
+            self.assertEqual(request(viewer, "citation", legacy)["code"], "AMBIGUOUS_CITATION")
+            for token in (owner, viewer):
+                history = request(token, "conversation", thread)["messages"]
+                replies = [row for row in history if row["role"] == "assistant"]
+                self.assertEqual(len(replies), 2)
+                for index in (1, 0):
+                    args = dict(legacy, message_id=replies[index]["message_id"])
+                    read = request(token, "citation", args)
+                    self.assertTrue(read["reverified"])
+                    self.assertEqual(read["law_as_of"]["date"], dates[index])
+            self.call("matters.revoke", {"matter_id": self.matter, "actor_id": self.viewer,
+                                         "reason": "review completed"}, self.admin)
+            for token in (viewer, outsider, other):
+                self.assertEqual(request(token, "conversation", thread, 404)["code"], "NOT_FOUND")
+                denied = request(token, "citation", args, 404)
+                self.assertEqual(denied["code"], "NOT_FOUND")
+                self.assertNotIn("citation", denied)
+                self.assertNotIn("section", denied)
+            self.assertEqual(request(viewer, "auth/me", {})["actor_id"], self.viewer)
+            self.assertTrue(request(owner, "citation", args)["reverified"])
+
     # ── helpers ──
     def ctx(self, actor, tenant=None):
         tenant = tenant or self.tenant
