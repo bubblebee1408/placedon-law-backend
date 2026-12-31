@@ -55,7 +55,8 @@ _ROMAN = ("xii", "xi", "x", "ix", "viii", "vii", "vi", "v", "iv", "iii", "ii", "
 # A numeric top-level marker at a line start: "(1)", "(85)". Anchored to line
 # start (after optional spaces) so "section 133" or "(1)" inside prose does not
 # split a unit.
-_NUM_MARKER = re.compile(r"(?m)^[ \t]*\((\d+)\)")
+# An inserted subsection can carry an editorial footnote, e.g. 10[(9).
+_NUM_MARKER = re.compile(r"(?m)^[ \t]*(?:[0-9]+\[)?\((\d+)\)")
 # A proviso opener at a line start.
 _PROVISO = re.compile(r"(?m)^[ \t]*Provided\b")
 # A roman marker at a line start.

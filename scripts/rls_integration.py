@@ -915,47 +915,36 @@ def run(url: str) -> int:
                      _basis))
         note(True, "source_documents: a public OFFICIAL_LIVE row inserts")
 
-        # The load-bearing refusal. A client contract in a cross-tenant table is the worst
-        # bug this schema could ship, and the database refuses it, not the application.
-        for tier, why in (("CLIENT", "a client document belongs in `documents` under FORCE "
-                                     "RLS, never in a shared table"),
-                          ("HELD", "HELD is the git corpus, not fetched material"),
-                          ("NONSENSE", "an unknown tier is not a tier")):
+        # Use the database clock. A fixed future date eventually falls inside
+        # fetched_not_future's one-day clock allowance.
+        now, future = cur.execute("SELECT now(), now() + interval '2 days'").fetchone()
+        for label, constraint, tier, source, address, fetched, basis in (
+            ("a CLIENT document in a shared table", "source_documents_tier_check",
+             "CLIENT", "x", "https://x/", now, _basis),
+            ("HELD material from the git corpus", "source_documents_tier_check",
+             "HELD", "x", "https://x/", now, _basis),
+            ("an unknown tier", "source_documents_tier_check",
+             "NONSENSE", "x", "https://x/", now, _basis),
+            ("terms_basis under 20 chars", "terms_basis_quoted",
+             "OFFICIAL_LIVE", "sebi", "https://x/", now, "fine"),
+            ("a LICENSED row with no attribution", "attribution_when_required",
+             "LICENSED", "indiankanoon", "https://x/", now, _basis),
+            ("a fetch dated in the future", "fetched_not_future",
+             "OFFICIAL_LIVE", "sebi", "https://x/", future, _basis),
+            ("a plain-http url", "source_documents_url_check",
+             "OFFICIAL_LIVE", "sebi", "http://x/", now, _basis),
+        ):
             try:
                 cur.execute("INSERT INTO source_documents (sha256, tier, source_id, url, "
                             "fetched_at, payload_kind, bytes, terms_basis) VALUES "
-                            "(%s,%s,'x','https://x/','2026-09-30','HTML',%s,%s)",
-                            ("b" * 64, tier, b"x", _basis))
-                note(False, f"source_documents REFUSES tier {tier}: {why}")
-            except Exception:                                   # noqa: BLE001
-                admin.rollback() if not admin.autocommit else None
-                note(True, f"source_documents REFUSES tier {tier} -- {why}")
-
-        for label, cols, vals in (
-            ("terms_basis under 20 chars (a permission must be in words, not a boolean)",
-             "sha256, tier, source_id, url, fetched_at, payload_kind, bytes, terms_basis",
-             ("c" * 64, "OFFICIAL_LIVE", "sebi", "https://x/", "2026-09-30", "HTML",
-              b"x", "fine")),
-            ("a LICENSED row with no attribution (Indian Kanoon's terms require it for "
-             "RAG context, not only for display)",
-             "sha256, tier, source_id, url, fetched_at, payload_kind, bytes, terms_basis",
-             ("d" * 64, "LICENSED", "indiankanoon", "https://x/", "2026-09-30", "HTML",
-              b"x", _basis)),
-            ("a fetch dated in the future",
-             "sha256, tier, source_id, url, fetched_at, payload_kind, bytes, terms_basis",
-             ("e" * 64, "OFFICIAL_LIVE", "sebi", "https://x/", "2027-01-01", "HTML",
-              b"x", _basis)),
-            ("a plain-http url",
-             "sha256, tier, source_id, url, fetched_at, payload_kind, bytes, terms_basis",
-             ("f" * 64, "OFFICIAL_LIVE", "sebi", "http://x/", "2026-09-30", "HTML",
-              b"x", _basis)),
-        ):
-            try:
-                cur.execute(f"INSERT INTO source_documents ({cols}) VALUES "
-                            f"({','.join(['%s'] * len(vals))})", vals)
+                            "(%s,%s,%s,%s,%s,'HTML',%s,%s)",
+                            ("b" * 64, tier, source, address, fetched, b"x", basis))
+            except _psycopg.errors.CheckViolation as exc:
+                actual = exc.diag.constraint_name
+                note(actual == constraint,
+                     f"source_documents refuses {label} (expected {constraint}, got {actual})")
+            else:
                 note(False, f"source_documents refuses {label}")
-            except Exception:                                   # noqa: BLE001
-                note(True, f"source_documents refuses {label}")
 
     with _connect(url) as admin:
         forced = admin.execute(

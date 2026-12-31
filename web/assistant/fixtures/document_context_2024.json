@@ -50,9 +50,9 @@
    "state": "APPLIES_UNDETERMINED"
   },
   {
-   "basis": "no known figure reaches its s.135(1) threshold, but net_worth, net_profit are unknown -- any one could cross, so applicability cannot be ruled out",
+   "basis": "FY 2023-24. turnover ₹30 crore is below ₹1000 crore. Missing or wrong year for net worth, net profit. Any missing figure could cross its threshold.",
    "display_class": "abstained",
-   "duty": "Constitute a CSR committee, if the company crosses a CSR threshold",
+   "duty": "Check the CSR financial thresholds for the preceding year",
    "obligation_id": "CA13-S135-CSR",
    "provision": "Companies Act 2013, s.135(1)",
    "state": "CANNOT_DETERMINE"
@@ -322,7 +322,7 @@
    "Have at least one director resident in India for 182 days",
    "File the financial statements with the Registrar in time",
    "File the annual return with the Registrar in time",
-   "Constitute a CSR committee, if the company crosses a CSR threshold",
+   "Check the CSR financial thresholds for the preceding year",
    "Ensure no loan/guarantee/security is given to a director or connected person",
    "Keep loans/investments within the s.186(2) limit, or authorise the excess",
    "Keep borrowings within the s.180(1)(c) limit, or authorise the excess",

@@ -14,6 +14,7 @@ import unittest
 import uuid
 from urllib.parse import urlparse
 
+from unittest.mock import patch
 from tests.test_accounts_postgres import AUTHN_BOOTSTRAP
 
 APP_URL = os.environ.get("PLACEDON_CONVERSATION_TEST_DATABASE_URL", "")
@@ -80,6 +81,9 @@ class PublicClientAddress(unittest.TestCase):
         self.assertEqual(self.login("c", GOOD, key=self.proxy_key, address=self.addr(20))[1].get("code"),
                          "LOCKED_OUT")
 
+    # Isolate address attribution from the HTTP burst limit. The production
+    # thresholds are exercised separately in gateway/accounts.py.
+    @patch("gateway.accounts.LOGIN_LOCKOUT_IP_MAX", 5)
     def test_a_forwarded_address_from_anyone_but_the_proxy_is_ignored(self):
         for key in (None, self.other_key):
             with self.subTest(key="none" if key is None else "non-proxy key"):
@@ -89,9 +93,9 @@ class PublicClientAddress(unittest.TestCase):
                 codes = [self.login_as(f"nobody-{self.run}-{key is None}-{n}@example.test", "wrong",
                                        key=key, address=f"203.0.113.{n}")[1].get("code")
                          for n in range(6)]
-                self.assertEqual(codes[-1], "LOCKED_OUT", codes)
+                self.assertEqual(codes, ["INVALID_CREDENTIALS"] * 5 + ["LOCKED_OUT"])
                 self.client = self.client.__class__(self.client.app,
-                                                    client=(self.peer[:-1] + "9", 50000))
+                                                    client=(self.addr(90), 50000))
 
     def test_a_malformed_forwarded_address_creates_no_bucket_of_its_own(self):
         for bad in ("198.51.100.1, 10.0.0.1", "not-an-address", "198.51.100.1:443", ""):

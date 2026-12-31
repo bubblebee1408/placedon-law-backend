@@ -556,6 +556,8 @@ VERBS: tuple[Verb, ...] = (
          "One citation in full for the source panel, with its quote RE-VERIFIED against "
          "the held corpus rather than trusted from the stored envelope.",
          (Field("citation_id", STRING, True, describes="the citation's id"),
+          Field("message_id", STRING, False, describes="the exact answer containing this citation"),
+          Field("expected", OBJECT, False, describes="the passage selected in the source panel"),
           Field("conversation_id", STRING, True,
                 describes="the thread it was cited in, so the tenant's own policy governs "
                           "the read"),

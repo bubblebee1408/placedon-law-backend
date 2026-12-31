@@ -147,7 +147,7 @@ class PostgresConversationReliability(unittest.TestCase):
 
     def test_first_version_database_failure_rolls_back_metadata(self):
         from unittest.mock import patch
-        from gateway import store as store_module
+        from gateway.store import postgres as store_module
         from gateway.verbs import _draft_create
         did = str(uuid.uuid4())
         insert = store_module._insert_draft_version

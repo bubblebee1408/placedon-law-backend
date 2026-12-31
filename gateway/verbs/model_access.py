@@ -63,6 +63,7 @@ TASK_PROVIDERS: dict[str, tuple[str, ...]] = {
     "draft_prose": ("azure",),          # cleared for azure
     "review_contract": ("azure",),      # cleared for azure; the adapter refuses client
                                         # text on an unconfirmed region by default
+    "redline": (),  # No approved provider for client redlines. Keep this task local-only.
     "review_grid_cell": ("azure",),     # cleared for azure
     "document_summary": ("bedrock",),   # client documents: India region only
 }
@@ -137,7 +138,7 @@ def _served_or_refusal(origins, *, name: str, purpose: str, ctx: Context,
                       region="n/a", degraded=False, requires_review=False,
                       est_cost_inr=0.0), None
     declared = task_providers(name) if name in TASK_PROVIDERS else None
-    if declared is None:
+    if not declared:
         return None, _refuse("NO_MODEL", f"No provider is declared for model task {name!r}. No call was made.")
     if allowed_providers is not None:
         declared = tuple(p for p in declared if p in allowed_providers)

@@ -47,6 +47,14 @@ class TaskProviderRouting(unittest.TestCase):
         self.assertTrue(names, "found the call sites")
         self.assertEqual(names - set(verbs.TASK_PROVIDERS), set(), "a model call with no declared provider")
 
+    def test_redline_has_no_approved_external_provider(self):
+        with patch("gateway.models.serve") as serve:
+            served, refusal = verbs._served_or_refusal(
+                (), name="redline", purpose=router.EXTRACTION, ctx=verbs.Context())
+            self.assertIsNone(served)
+            self.assertEqual(refusal["code"], "NO_MODEL")
+            serve.assert_not_called()
+
     def test_both_providers_configured_research_on_azure_summary_on_bedrock(self):
         # Owner decision 2026-11-27: Ask's typed question goes to Azure (region accepted by
         # the operator); client documents in summaries stay India-only on Bedrock.

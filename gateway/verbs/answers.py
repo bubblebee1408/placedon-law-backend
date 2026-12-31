@@ -393,7 +393,10 @@ def _provision_citations(provisions, as_of: str | None = None) -> list:
         rec = section_index.section_by_number(provision.removeprefix("s."))
         if not rec:
             continue
-        quote = _section_text(rec, as_of)[:200].strip()
+        text = _section_text(rec, as_of)
+        quote = text[:200].strip()
+        if len(text) > 200 and text[199].isalnum() and text[200].isalnum():
+            quote = quote.rsplit(None, 1)[0]
         if not quote:
             continue
         try:
@@ -454,7 +457,16 @@ def _reread(c: dict, as_of: str | None = None) -> tuple[bool, str, str | None]:
     if not rec:
         return False, (f"the corpus no longer holds s.{number}, which this citation "
                        f"names"), None
-    if c.get("sha256") and rec.get("sha256") != c.get("sha256"):
+    import hashlib
+    if c.get("source") != f"corpus/companies_act/{rec['section_id']}.json":
+        return False, "The source file does not match this provision.", None
+    if hashlib.sha256(rec["content"].encode("utf-8")).hexdigest() != rec.get("sha256"):
+        return False, "The held source content does not match its recorded digest.", None
+    if c.get("instrument") not in ("Companies Act 2013", "Companies Act, 2013"):
+        return False, "The instrument does not match the held Companies Act.", None
+    if not c.get("sha256"):
+        return False, "No source version was recorded.", None
+    if rec.get("sha256") != c.get("sha256"):
         return False, (f"s.{number} has changed since this answer was given: the corpus "
                        f"file now hashes to {str(rec.get('sha256'))[:12]}..., the citation "
                        f"records {str(c.get('sha256'))[:12]}.... The quote is not "
@@ -583,8 +595,12 @@ def _citation_get(args: dict, ctx: Context) -> dict:
     `section_index.section_by_number` and `html_to_text` -- the same two functions the
     evidence path used -- and reports which of three things failed if any did.
     """
-    cid = (args.get("citation_id") or "").strip()
-    conv_id = (args.get("conversation_id") or "").strip()
+    for key in ("conversation_id", "citation_id", "message_id", "as_of"):
+        if key in args and (not isinstance(args[key], str) or not args[key].strip()):
+            return _refuse("BAD_REQUEST", f"{key} must be a nonempty string")
+    cid = args.get("citation_id", "").strip()
+    conv_id = args.get("conversation_id", "").strip()
+    message_id = args.get("message_id")
     if not cid:
         return _refuse("BAD_REQUEST", "citation_id is required")
     if ctx.store is None:
@@ -601,28 +617,47 @@ def _citation_get(args: dict, ctx: Context) -> dict:
         if refusal:
             return refusal
         asked = _d.isoformat() if _d else None
+    expected = args.get("expected")
+    fields = ("instrument", "provision", "source", "sha256", "quote")
+    if expected is not None and (not isinstance(expected, dict)
+                                 or not all(isinstance(expected.get(f), str) for f in fields)):
+        return _refuse("BAD_REQUEST", "Select an exact source passage.")
+    matches = []
     for msg in ctx.store.read_messages(conv_id):
+        if msg.get("role") != "assistant":
+            continue
+        if message_id is not None and msg["message_id"] != message_id:
+            continue
         for c in (msg.get("envelope") or {}).get("citations", ()):
             if c.get("id") != cid:
                 continue
-            # The date the ANSWER was read as at wins: it is what the quote was matched
-            # against. `as_of` from the caller covers a message stored without one.
-            law_date = _law_as_of_date(msg.get("metadata") or {}) or asked
-            ok, why, text = _reread(c, law_date)
-            # The whole section, so the panel can show the quote IN its context. Only when
-            # it re-verified: `text` is then the very text the quote was matched against,
-            # and `start`/`end` are the first byte-exact occurrence, found here rather than
-            # carried from answer time.
-            section = None
-            if ok and text is not None:
-                start = text.index(c["quote"])
-                section = {"text": text, "start": start, "end": start + len(c["quote"])}
-            return {"citation": c, "message_id": msg["message_id"],
-                    "reverified": ok, "reverified_note": why, "section": section,
-                    **({"law_as_of": dict((msg.get("metadata") or {}).get("law_as_of")
-                                          or {"date": law_date, "rebuilt": False})}
-                       if law_date else {}),
-                    "note": ("The quote was re-read from the corpus just now, not trusted "
-                             "from the stored answer. reverified=false means nothing may "
-                             "rest on it, whatever the stored envelope says.")}
+            if expected is not None and any(c.get(f) != expected[f] for f in fields):
+                continue
+            matches.append((msg, c))
+    if len(matches) > 1:
+        return _refuse("AMBIGUOUS_CITATION", "Select the answer containing this citation.")
+    if matches:
+        msg, c = matches[0]
+        # A caller cannot turn an undated answer into a historical answer,
+        # even when using a legacy request without a message ID.
+        law_date = _law_as_of_date(msg.get("metadata") or {})
+        if asked and asked != law_date:
+            return _refuse("BAD_REQUEST", "The selected answer has a different legal date.")
+        ok, why, text = _reread(c, law_date)
+        # The whole section, so the panel can show the quote IN its context. Only when
+        # it re-verified: `text` is then the very text the quote was matched against,
+        # and `start`/`end` are the first byte-exact occurrence, found here rather than
+        # carried from answer time.
+        section = None
+        if ok and text is not None:
+            start = text.index(c["quote"])
+            section = {"text": text, "start": start, "end": start + len(c["quote"])}
+        return {"citation": c, "message_id": msg["message_id"],
+                "reverified": ok, "reverified_note": why, "section": section,
+                **({"law_as_of": dict((msg.get("metadata") or {}).get("law_as_of")
+                                      or {"date": law_date, "rebuilt": False})}
+                   if law_date else {}),
+                "note": ("The quote was re-read from the corpus just now, not trusted "
+                         "from the stored answer. reverified=false means nothing may "
+                         "rest on it, whatever the stored envelope says.")}
     return _refuse("NOT_FOUND", f"no citation {cid!r} in conversation {conv_id!r}")
